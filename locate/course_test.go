@@ -183,6 +183,38 @@ func TestAreaFindsItsLabelInTheNeighbouringTile(t *testing.T) {
 	}
 }
 
+// An area is one feature in every tile it crosses, and its label is in one
+// of them: a point in a tile too far from the label to see it is in the area
+// all the same, whichever tile a lookup reads first. Reading the far tile
+// first once remembered the area as unnamed, and a hike through a nature
+// reserve on Santorini lost the reserve at every point one run in four.
+func TestAreaIsNamedWhicheverTileIsReadFirst(t *testing.T) {
+	// Zoom 14 tiles here are about 2.4 km across: the far piece is three
+	// tiles east, past the neighbours of the label's tile.
+	src := scene(t, 14,
+		sceneFeature{layer: "landuse", typ: mvt.GeomPolygon, id: 7, tags: text("kind", "nature_reserve"), pts: square(0, 0, 500)},
+		sceneFeature{layer: "pois", typ: mvt.GeomPoint, id: 7, tags: text("kind", "nature_reserve", "name", "Long Reserve"), pts: [][2]float64{{0, 0}}},
+		sceneFeature{layer: "landuse", typ: mvt.GeomPolygon, id: 7, tags: text("kind", "nature_reserve"), pts: square(8000, 0, 500), tileEast: 8000},
+	)
+	var pts []locate.Coord
+	for _, e := range []float64{0, 8000} {
+		lat, lon := at(e, 0)
+		pts = append(pts, locate.Coord{Lat: lat, Lon: lon})
+	}
+	// Tiles are read in no fixed order, so each run is a fresh chance.
+	for run := 0; run < 50; run++ {
+		places, err := locate.AtEach(context.Background(), src, pts, locate.Options{Levels: []locate.Level{locate.Area}})
+		if err != nil {
+			t.Fatal(err)
+		}
+		for i, p := range places {
+			if m, ok := p.Match(locate.Area); !ok || m.Name != "Long Reserve" {
+				t.Fatalf("run %d, point %d: area %+v, want Long Reserve", run, i, m)
+			}
+		}
+	}
+}
+
 func way(name, kind string, north float64) sceneFeature {
 	tags := text("kind", kind)
 	if name != "" {

@@ -46,6 +46,13 @@ func (c *tileCache) get(ref tileRef) (*mvt.Tile, error) {
 // park's label is where the park's middle is, and that may be a tile away
 // from the part of it a course runs through.
 //
+// An area crossing many tiles is one feature in each, and a label too far
+// from one of them is found from another: every tile holding a point is read
+// for its polygons first, and only then is each feature's label looked for,
+// round every tile it was met in. So the answer is the same whichever order
+// the tiles are read in; naming as they were read once remembered a reserve
+// as unnamed when a tile far from its label came first.
+//
 // The smallest holding polygon wins: a golf course inside a park is the golf
 // course. A polygon with no label to be found is passed over for the next
 // smallest, rather than answered with no name.
@@ -60,7 +67,12 @@ func areasAt(src TileSource, spec levelSpec, idx []int, pts []Coord, opts Option
 		ref := tileRef{spec.zoom, x, y}
 		byTile[ref] = append(byTile[ref], i)
 	}
-	labels := map[uint64]string{}
+	type candidate struct {
+		f    *mvt.Feature
+		size float64
+	}
+	held := map[int][]candidate{}   // each point's holding polygons, smallest first
+	metIn := map[uint64][]tileRef{} // the tiles each feature holds a point in
 	for ref, points := range byTile {
 		t, err := cache.get(ref)
 		if err != nil {
@@ -74,15 +86,12 @@ func areasAt(src TileSource, spec levelSpec, idx []int, pts []Coord, opts Option
 			continue
 		}
 		n := float64(uint32(1) << ref.z)
+		met := map[uint64]bool{}
 		for _, i := range points {
 			px, py := mercator.Project(pts[i].Lon, pts[i].Lat)
 			x := (px*n - float64(ref.x)) * float64(l.Extent)
 			y := (py*n - float64(ref.y)) * float64(l.Extent)
 
-			type candidate struct {
-				f    *mvt.Feature
-				size float64
-			}
 			var cands []candidate
 			for k := range l.Features {
 				f := &l.Features[k]
@@ -91,24 +100,55 @@ func areasAt(src TileSource, spec levelSpec, idx []int, pts []Coord, opts Option
 				}
 				if size, in := holds(f.Geometry.Polygons, x, y); in {
 					cands = append(cands, candidate{f, size})
+					if !met[f.ID] {
+						met[f.ID] = true
+						metIn[f.ID] = append(metIn[f.ID], ref)
+					}
 				}
 			}
 			sort.SliceStable(cands, func(a, b int) bool { return cands[a].size < cands[b].size })
-			for _, c := range cands {
-				name, ok := labels[c.f.ID]
-				if !ok {
-					if name, err = labelFor(cache, ref, c.f.ID, opts.Language); err != nil {
-						return err
-					}
-					labels[c.f.ID] = name
-				}
-				if name == "" {
-					continue
-				}
-				kind, _ := textTag(c.f, "kind")
-				out[i].setMatch(Match{Level: spec.level, Name: name, Kind: kind, Source: Within})
-				break
+			held[i] = cands
+		}
+	}
+	labels := map[uint64]string{}
+	name := func(id uint64) (string, error) {
+		if name, ok := labels[id]; ok {
+			return name, nil
+		}
+		// The tiles in a fixed order, so two labels of one feature that
+		// disagree give the same answer every time.
+		refs := metIn[id]
+		sort.Slice(refs, func(a, b int) bool {
+			if refs[a].x != refs[b].x {
+				return refs[a].x < refs[b].x
 			}
+			return refs[a].y < refs[b].y
+		})
+		for _, ref := range refs {
+			name, err := labelFor(cache, ref, id, opts.Language)
+			if err != nil {
+				return "", err
+			}
+			if name != "" {
+				labels[id] = name
+				return name, nil
+			}
+		}
+		labels[id] = ""
+		return "", nil
+	}
+	for i, cands := range held {
+		for _, c := range cands {
+			n, err := name(c.f.ID)
+			if err != nil {
+				return err
+			}
+			if n == "" {
+				continue
+			}
+			kind, _ := textTag(c.f, "kind")
+			out[i].setMatch(Match{Level: spec.level, Name: n, Kind: kind, Source: Within})
+			break
 		}
 	}
 	return nil
