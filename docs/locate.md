@@ -504,6 +504,41 @@ Natural Earth's, whose outline follows the coast. OpenStreetMap's runs out to th
 territorial-waters limit — measured: a point in Aarhus Bay is inside "Danmark" and inside no
 kommune — so with the country left out, such a point is `NoData` and goes to the tiles.
 
+And then the states, for the country's reason. With the country gone, Horsens came back as
+locality "Region Midtjylland"; a walk in Queenstown as locality "Otago"; and in Australia,
+with a file built at every level, a run over the Harbour Bridge — in no suburb, no council —
+was in the locality "New South Wales" between two suburbs. `admin_level` 3 and 4 are the
+first subdivision in nearly every country's tagging, the judgement `Find`'s `listedLevel`
+already made and Natural Earth's region file makes, and the region level is Natural Earth's.
+So the ranked stack is the areas `Area.Local` reports: `admin_level` 5 and finer, and any
+kind that is not a number except a city's extent. A point inside only a state is `NoData`
+below it and goes to the tiles, which on the bridge name Milsons Point.
+
+A state that is a city is left out with the rest. Berlin, Wien and Seoul are each a state,
+`admin_level` 4, and their districts are the locality: a point in Kreuzberg is in
+Friedrichshain-Kreuzberg, one in Gangnam in Gangnam-gu. The city's name is the City level's
+where OpenStreetMap maps the city's extent, and elsewhere `Options.Prominent` answers "which
+city is this in" from the tiles, as `course` does for the city it names a route by; a plain
+lookup in a city with no mapped extent names the district and not the city. Putting such a state back was tried, as
+the state with no area at 5 to 8 inside it, and a review of it found it wrong both ways:
+Seoul's gu are at 6 and Moscow's districts at 5 and 8, so those cities lost their name where
+`main` had kept it, and a file built with only some of 5 to 8 made every state a city —
+New South Wales the locality of Hornsby again. Nothing in a file says which states are
+cities, so none is ranked.
+
+What that leaves is still a municipality where a country maps nothing finer — Horsens
+Kommune, Queenstown-Lakes District — and an area of hundreds of square kilometres as the
+finest answer is worse than the suburb or town label it displaces. Whether a country maps
+its suburbs as boundaries is not something to know before reading its extract, so
+`boundaries --osm` says afterwards: the areas at each level below the states and their
+median size, and a warning when the most numerous level is coarser than a suburb (100 km²;
+Australia's suburbs and localities are a median of 38, Denmark's kommuner 362, New Zealand's
+districts 2,839). The most numerous, because that is what most points' finest answer comes
+from: the coarsest is the council in Australia, a good file, and the finest can be a handful
+of odd areas, as New Zealand's fourteen at level 10 are. And a file with nothing below the
+states — `--levels 4` — no longer claims those levels from the tiles, and says so; its names
+are still there for `--place` to find.
+
 Two limits worth knowing when reading an answer. Which slot a name lands in depends on how
 many levels the extract actually *closed*, so a bounding-box cut that severs the council area
 leaves the suburb reported as a locality — the `Kind` is how a reader tells. And a hierarchy

@@ -58,7 +58,9 @@ func (p placeFlags) resolve(root string) (boundary.Candidate, error) {
 	if err != nil {
 		return boundary.Candidate{}, err
 	}
-	if !src.Covers(osmlocate.Country) && !src.Covers(osmlocate.Region) && !src.Covers(osmlocate.Locality) && len(points) == 0 {
+	// HasDerived and not Covers(Locality): a file of states alone answers no
+	// level below a region, but its names can still be looked up.
+	if !src.Covers(osmlocate.Country) && !src.Covers(osmlocate.Region) && !src.HasDerived() && len(points) == 0 {
 		return boundary.Candidate{}, fmt.Errorf("--place looks names up in the boundaries in the store, and %s has none; run \"osmbase boundaries --store %s\" first, once -- it downloads the world's countries and regions",
 			root, root)
 	}

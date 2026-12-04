@@ -70,12 +70,12 @@ func TestAPointInNoCountryIsOutsideAndNotNoData(t *testing.T) {
 
 // Two extracts that overlap -- a country and a province cut from it -- hold
 // the same boundaries. Counting one twice spent two of the three levels on
-// it: the kommune came back as both macrohood and neighbourhood.
+// it: the inner area came back as both macrohood and neighbourhood.
 func TestTheSameAreaInTwoFilesIsCountedOnce(t *testing.T) {
 	root := t.TempDir()
 	areas := []Area{
-		NewArea("Region", "4", []Polygon{{Outer: square(0, 0, 8)}}),
-		NewArea("Kommune", "7", []Polygon{{Outer: square(1, 1, 4)}}),
+		NewArea("Kommune", "7", []Polygon{{Outer: square(0, 0, 8)}}),
+		NewArea("Sogn", "9", []Polygon{{Outer: square(1, 1, 4)}}),
 	}
 	writeDerived(t, root, "denmark", osmProv(), areas...)
 	writeDerived(t, root, "jutland", osmProv(), areas...)
@@ -86,9 +86,9 @@ func TestTheSameAreaInTwoFilesIsCountedOnce(t *testing.T) {
 		want  string
 		c     locate.Containment
 	}{
-		{locate.Locality, "Region", locate.Inside},
+		{locate.Locality, "Kommune", locate.Inside},
 		{locate.Macrohood, "", locate.Outside},
-		{locate.Neighbourhood, "Kommune", locate.Inside},
+		{locate.Neighbourhood, "Sogn", locate.Inside},
 	} {
 		name, _, _, c := src.Contains(tc.level, 2, 2)
 		if c != tc.c || name != tc.want {
@@ -343,17 +343,20 @@ func retained(f func() any) int64 {
 	return int64(after.HeapAlloc) - int64(before.HeapAlloc)
 }
 
-// The country is not a candidate for locality, macrohood or neighbourhood.
+// Neither the country nor a state is a candidate for locality, macrohood or
+// neighbourhood.
 //
-// Ranking only the three innermost areas was meant to keep it out, and does
-// when a point sits four or more deep. But a file built at every level in
-// Denmark holds country (2), region (4) and kommune (7) for most of the land,
-// and there the three innermost ARE those three: measured against the real
-// extract, Horsens came back as locality "Danmark". admin_level 2 is the
-// national border in every country's tagging, and the country level is
-// answered by Natural Earth, whose outline follows the coast where OSM's runs
-// out to the territorial-waters limit.
-func TestTheCountryIsNotRankedBelowARegion(t *testing.T) {
+// Ranking only the three innermost areas was meant to keep the country out,
+// and does when a point sits four or more deep. But a file built at every
+// level in Denmark holds country (2), region (4) and kommune (7) for most of
+// the land, and there the three innermost ARE those three: measured against
+// the real extract, Horsens came back as locality "Danmark". Leaving the
+// country out, it came back as locality "Region Midtjylland" -- and in
+// Australia a run over the Harbour Bridge, in no suburb, was in the locality
+// "New South Wales". admin_level 2 is the national border in every country's
+// tagging and 3 and 4 the first subdivision in nearly every one, and those
+// levels are answered by Natural Earth.
+func TestTheCountryAndTheStatesAreNotRankedBelowARegion(t *testing.T) {
 	root := t.TempDir()
 	writeDerived(t, root, "denmark", osmProv(),
 		NewArea("Danmark", "2", []Polygon{{Outer: square(0, 0, 8)}}),
@@ -366,9 +369,9 @@ func TestTheCountryIsNotRankedBelowARegion(t *testing.T) {
 		want  string
 		c     locate.Containment
 	}{
-		{locate.Locality, "Region Midtjylland", locate.Inside},
+		{locate.Locality, "Horsens Kommune", locate.Inside},
 		{locate.Macrohood, "", locate.Outside},
-		{locate.Neighbourhood, "Horsens Kommune", locate.Inside},
+		{locate.Neighbourhood, "", locate.Outside},
 	} {
 		name, _, _, c := src.Contains(tc.level, 2.5, 2.5)
 		if c != tc.c || name != tc.want {
@@ -377,9 +380,85 @@ func TestTheCountryIsNotRankedBelowARegion(t *testing.T) {
 	}
 
 	// Inside the country only -- the territorial-waters strip OSM's national
-	// border includes -- no file knows anything below the country, so the
-	// tiles answer rather than the country being called a locality.
-	if _, _, _, c := src.Contains(locate.Locality, 7.5, 7.5); c != locate.NoData {
-		t.Errorf("a point inside only the country is %v, want NoData", c)
+	// border includes -- or the region only, as a bridge over water no
+	// municipality reaches is, no file knows anything below the region, so
+	// the tiles answer rather than the country or the region being called a
+	// locality.
+	for _, at := range []Coord{{Lat: 7.5, Lon: 7.5}, {Lat: 4.5, Lon: 4.5}} {
+		if _, _, _, c := src.Contains(locate.Locality, at.Lat, at.Lon); c != locate.NoData {
+			t.Errorf("a point inside only the country or the region, %v, is %v, want NoData", at, c)
+		}
+	}
+}
+
+// No state is ranked, a city's no more than any other: its districts are
+// the locality, and the city's name is the City level's. And a state with a
+// place no council holds -- Lord Howe Island -- does not become that place's
+// locality.
+func TestAStateIsNeverRankedBelowARegion(t *testing.T) {
+	for _, tc := range []struct {
+		name  string
+		areas []Area
+		want  map[locate.Level]string
+	}{
+		{"Berlin", []Area{
+			NewArea("Deutschland", "2", []Polygon{{Outer: square(0, 0, 8)}}),
+			NewArea("Berlin", "4", []Polygon{{Outer: square(1, 1, 4)}}),
+			NewArea("Friedrichshain-Kreuzberg", "9", []Polygon{{Outer: square(2, 2, 1)}}),
+			NewArea("Kreuzberg", "10", []Polygon{{Outer: square(2.2, 2.2, 0.5)}}),
+		}, map[locate.Level]string{locate.Locality: "Friedrichshain-Kreuzberg", locate.Neighbourhood: "Kreuzberg"}},
+		{"Seoul", []Area{
+			NewArea("Seoul", "4", []Polygon{{Outer: square(1, 1, 4)}}),
+			NewArea("Gangnam-gu", "6", []Polygon{{Outer: square(2, 2, 1)}}),
+			NewArea("Yeoksam-dong", "8", []Polygon{{Outer: square(2.2, 2.2, 0.5)}}),
+		}, map[locate.Level]string{locate.Locality: "Gangnam-gu", locate.Neighbourhood: "Yeoksam-dong"}},
+		{"unincorporated", []Area{
+			NewArea("New South Wales", "4", []Polygon{{Outer: square(1, 1, 6)}}),
+			NewArea("Hornsby Shire", "6", []Polygon{{Outer: square(5, 5, 1)}}),
+			NewArea("Lord Howe Island", "9", []Polygon{{Outer: square(2, 2, 1)}}),
+		}, map[locate.Level]string{locate.Locality: "Lord Howe Island"}},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			root := t.TempDir()
+			writeDerived(t, root, "r", osmProv(), tc.areas...)
+			src := Open(root, DefaultDetail)
+			for _, level := range []locate.Level{locate.Locality, locate.Macrohood, locate.Neighbourhood} {
+				name, _, _, c := src.Contains(level, 2.4, 2.4)
+				want, wanted := tc.want[level]
+				if wanted && (c != locate.Inside || name != want) || !wanted && c == locate.Inside {
+					t.Errorf("%s = (%q, %v), want %q", level, name, c, want)
+				}
+			}
+		})
+	}
+}
+
+// A file of states alone answers no level below a region, but its names can
+// still be looked up: HasDerived says there are some.
+func TestAFileOfStatesAloneStillHoldsNames(t *testing.T) {
+	root := t.TempDir()
+	if Open(root, DefaultDetail).HasDerived() {
+		t.Error("an empty store holds derived areas")
+	}
+	writeDerived(t, root, "australia", osmProv(),
+		NewArea("New South Wales", "4", []Polygon{{Outer: square(1, 1, 4)}}))
+	if !Open(root, DefaultDetail).HasDerived() {
+		t.Error("a file of states alone holds no derived areas")
+	}
+}
+
+// A file of countries and states alone answers none of the levels below a
+// region, so it does not claim them from the tiles.
+func TestAFileOfStatesAloneDoesNotClaimTheLevelsBelow(t *testing.T) {
+	root := t.TempDir()
+	writeDerived(t, root, "australia", osmProv(),
+		NewArea("Australia", "2", []Polygon{{Outer: square(0, 0, 8)}}),
+		NewArea("New South Wales", "4", []Polygon{{Outer: square(1, 1, 4)}}),
+		NewArea("Sydney", "city", []Polygon{{Outer: square(2, 2, 1)}}))
+	src := Open(root, DefaultDetail)
+	for _, level := range []locate.Level{locate.Locality, locate.Macrohood, locate.Neighbourhood} {
+		if src.Covers(level) {
+			t.Errorf("%s is claimed by a file holding no area below a state", level)
+		}
 	}
 }

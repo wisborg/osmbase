@@ -217,3 +217,163 @@ func TestAnExtractWithNoBoundariesAtTheseLevelsExplainsItself(t *testing.T) {
 		t.Errorf("error %q, want it to say the extract holds none at these levels", err)
 	}
 }
+
+// The report lists the levels locate ranks below a state, and warns when the
+// most numerous of them is coarser than a suburb: Denmark's municipalities,
+// not Sydney's suburbs under their councils. The country, the states and a
+// city's extent are not listed, because locate does not rank them below a
+// region; a kind that is not a number is, because locate does.
+func TestBoundaries_TheReportSaysWhetherTheFileHoldsSuburbs(t *testing.T) {
+	// A side of s degrees at 55°N is about 111·s × 64·s km.
+	square := func(lat, lon, side float64) boundary.Ring {
+		return boundary.Ring{{Lat: lat, Lon: lon}, {Lat: lat, Lon: lon + side}, {Lat: lat + side, Lon: lon + side}, {Lat: lat + side, Lon: lon}}
+	}
+	area := func(name, kind string, side float64) boundary.Area {
+		return boundary.NewArea(name, kind, []boundary.Polygon{{Outer: square(55, 9, side)}})
+	}
+	for _, tc := range []struct {
+		name  string
+		areas []boundary.Area
+		kinds []string
+		warn  bool
+	}{
+		{"municipalities", []boundary.Area{
+			area("Danmark", "2", 5), area("Region Midtjylland", "4", 2),
+			area("Horsens Kommune", "7", 0.3), area("Hedensted Kommune", "7", 0.3), area("A Sogn", "9", 0.01),
+		}, []string{"7", "9"}, true},
+		{"suburbs under councils", []boundary.Area{
+			area("Council", "6", 0.3), area("Hornsby", "9", 0.03), area("Waitara", "9", 0.03),
+			area("Sydney", "city", 1), area("Hornsby", "town", 0.05), area("Old Town", "quarter", 0.01),
+		}, []string{"6", "9", "quarter"}, false},
+		{"states alone", []boundary.Area{
+			area("Australia", "2", 5), area("New South Wales", "4", 2), area("Sydney", "city", 1),
+		}, nil, false},
+		// As many suburbs as councils is a file of suburbs, whichever the
+		// list puts last.
+		{"councils and suburbs as many", []boundary.Area{
+			area("A Council", "6", 0.3), area("B Council", "6", 0.3),
+			area("Hornsby", "9", 0.03), area("Waitara", "9", 0.03),
+		}, []string{"6", "9"}, false},
+		{"suburbs and districts as many", []boundary.Area{
+			area("Hornsby", "9", 0.03), area("Waitara", "9", 0.03),
+			area("North", "district", 0.3), area("South", "district", 0.3),
+		}, []string{"9", "district"}, false},
+	} {
+		sizes := levelSizes(tc.areas)
+		var kinds []string
+		for _, s := range sizes {
+			kinds = append(kinds, s.kind)
+		}
+		if strings.Join(kinds, ",") != strings.Join(tc.kinds, ",") {
+			t.Errorf("%s: the report lists %v, want %v", tc.name, kinds, tc.kinds)
+		}
+		if _, got := coarse(sizes); got != tc.warn {
+			t.Errorf("%s: coarse %v, want %v", tc.name, got, tc.warn)
+		}
+
+		// What the person acts on goes where the rest of the advice does.
+		var stderr, stdout strings.Builder
+		writeLevelSizes(&stderr, &stdout, sizes)
+		if got := strings.Contains(stdout.String(), "rather than a suburb"); got != tc.warn {
+			t.Errorf("%s: warned on stdout %v, want %v:\n%s", tc.name, got, tc.warn, stdout.String())
+		}
+		if got := strings.Contains(stdout.String(), "holds no area below a state"); got != (len(tc.kinds) == 0) {
+			t.Errorf("%s: said the file holds nothing below a state %v:\n%s", tc.name, got, stdout.String())
+		}
+	}
+}
+
+// The report names a kind that is not an admin_level as itself, and the
+// middle of an even number of sizes is between the two middle ones.
+func TestBoundaries_TheReportNamesKindsAndTheirMiddle(t *testing.T) {
+	quarters := []boundary.Area{
+		boundary.NewArea("Old Town", "quarter", []boundary.Polygon{{Outer: boundary.Ring{{Lat: 55, Lon: 9}, {Lat: 55, Lon: 9.3}, {Lat: 55.3, Lon: 9.3}, {Lat: 55.3, Lon: 9}}}}),
+	}
+	var stderr, stdout strings.Builder
+	writeLevelSizes(&stderr, &stdout, levelSizes(quarters))
+	if out := stderr.String() + stdout.String(); strings.Contains(out, "admin_level quarter") || !strings.Contains(stdout.String(), `at "quarter"`) {
+		t.Errorf("a kind that is not a number is named as an admin_level, or not at all:\n%s", out)
+	}
+
+	for _, tc := range []struct {
+		sizes []float64
+		want  float64
+	}{
+		{[]float64{20, 400}, 210},
+		{[]float64{1, 2, 30}, 2},
+		{[]float64{5}, 5},
+	} {
+		if got := median(tc.sizes); got != tc.want {
+			t.Errorf("median(%v) = %v, want %v", tc.sizes, got, tc.want)
+		}
+	}
+}
+
+// A file with nothing below the states changes no answer locate gives, so
+// the report does not send the person to locate after saying so.
+func TestBoundaries_AFileOfStatesIsNotFollowedByALookup(t *testing.T) {
+	for _, tc := range []struct {
+		level  string
+		lookup bool
+	}{
+		{"9", true},
+		{"4", false},
+	} {
+		dir := t.TempDir()
+		e := osmbasetest.NewExtract().
+			Node(1, -33.70, 151.10).
+			Node(2, -33.70, 151.20).
+			Node(3, -33.60, 151.20).
+			Node(4, -33.60, 151.10).
+			Way(10, []int64{1, 2, 3}).
+			Way(11, []int64{3, 4, 1})
+		e.Relation(100, []osmbasetest.ExtractMember{
+			{Type: "way", ID: 10, Role: "outer"},
+			{Type: "way", ID: 11, Role: "outer"},
+		}, "boundary", "administrative", "admin_level", tc.level, "name", "Somewhere")
+		src := filepath.Join(dir, "somewhere.osm.pbf")
+		if err := os.WriteFile(src, e.Bytes(), 0o644); err != nil {
+			t.Fatalf("writing the extract: %v", err)
+		}
+		stdout, stderr, err := runBoundaries(t, "--store", filepath.Join(dir, "store"), "--osm", src, "--yes")
+		if err != nil {
+			t.Fatalf("level %s: boundaries --osm: %v\n%s", tc.level, err, stderr)
+		}
+		if got := strings.Contains(stdout, "Now: osmbase locate"); got != tc.lookup {
+			t.Errorf("level %s: suggested locate %v, want %v:\n%s", tc.level, got, tc.lookup, stdout)
+		}
+	}
+}
+
+// A file answers more than its areas below the states: a city's extent the
+// City level, a national border the country under --country-from osm. The
+// advice after the build follows what it answers.
+func TestBoundaries_TheNextLookupFollowsWhatTheFileAnswers(t *testing.T) {
+	ring := boundary.Ring{{Lat: 0, Lon: 0}, {Lat: 0, Lon: 1}, {Lat: 1, Lon: 1}, {Lat: 1, Lon: 0}}
+	area := func(kind string) boundary.Area {
+		return boundary.NewArea("A", kind, []boundary.Polygon{{Outer: ring}})
+	}
+	for _, tc := range []struct {
+		name  string
+		areas []boundary.Area
+		local bool
+		want  string
+	}{
+		{"suburbs", []boundary.Area{area("4"), area("9")}, true, "osmbase locate --lat LAT --lon LON"},
+		{"a state and a city", []boundary.Area{area("4"), area("city")}, false, "osmbase locate --lat LAT --lon LON"},
+		{"a country", []boundary.Area{area("2"), area("4")}, false, "osmbase locate --country-from osm --lat LAT --lon LON"},
+		{"states alone", []boundary.Area{area("4")}, false, ""},
+	} {
+		if got := nextLookup(tc.areas, tc.local); got != tc.want {
+			t.Errorf("%s: %q, want %q", tc.name, got, tc.want)
+		}
+	}
+}
+
+func TestBoundaries_ASizeIsRoundedBeforeItsPrecisionIsChosen(t *testing.T) {
+	for km, want := range map[float64]string{9.94: "9.9 km²", 9.97: "10 km²", 10.2: "10 km²", 2.14: "2.1 km²", 362.4: "362 km²"} {
+		if got := humanKm2(km); got != want {
+			t.Errorf("humanKm2(%v) = %q, want %q", km, got, want)
+		}
+	}
+}

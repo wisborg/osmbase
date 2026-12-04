@@ -253,6 +253,14 @@ func withoutRepeats(levels []locate.Level, derived, ne []Candidate) []Candidate 
 	return out
 }
 
+// Local reports whether an area is one the levels below a region are ranked
+// from -- locality, macrohood and neighbourhood: a derived area at
+// admin_level 5 or finer, or of a kind that is not a number, but not a
+// city's extent, which answers the City level. A country and a state are
+// Natural Earth's levels, and are never ranked -- a state that is a city,
+// Berlin, no more than any other.
+func (a *Area) Local() bool { return listedLevel(*a) == locate.Locality }
+
 // listedLevel is the level a derived area is listed at: a national border is
 // a country and a state border a region, and everything below is local.
 // admin_level 3 and 4 are the first subdivision in nearly every country's

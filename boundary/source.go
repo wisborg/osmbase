@@ -606,8 +606,12 @@ func (s *Source) Covers(l locate.Level) bool {
 	// Areas, not files. A run that found boundaries and closed none of them
 	// writes a file holding nothing, and says so; claiming the levels on the
 	// strength of that file takes them from the tiles and answers nothing.
+	// And local areas, not any: a file of countries and states alone -- built
+	// with --levels 4 -- answers none of these levels, since derivedStack
+	// ranks neither, and claiming them left a route with no answer and no
+	// word that the tiles were wanted.
 	for _, set := range s.derived() {
-		if set.Len() > 0 {
+		if set.hasLocal() {
 			return true
 		}
 	}
@@ -652,9 +656,11 @@ func layerFor(l locate.Level) (Layer, bool) {
 // point.
 //
 // For the levels below a region it answers NoData wherever no derived file
-// holds any area containing the point. A derived file covers one extract, and
-// outside it the file says nothing -- the tiles answer there. Wherever some
-// area does contain the point the file knows the place, and a level the
+// holds a local area (Area.Local) containing the point: one inside only a
+// country or a state is NoData too, since neither is ranked. A derived file
+// covers one extract, and outside it the file says nothing -- the tiles
+// answer there. Wherever a local area does contain the point the file knows
+// the place, and a level the
 // ranking leaves empty is Outside: two nested areas are a locality and a
 // neighbourhood with nothing between them, and a nearest label from the
 // tiles would be a guess placed beside two facts.
@@ -756,12 +762,29 @@ type credited struct {
 // of the three levels on it: the kommune came back as both macrohood and
 // neighbourhood. The copy from the file read first is kept, with its credit.
 //
-// And without the country. See isCountry.
+// And only the areas below a state, the ones Area.Local reports. The country
+// and the states, admin_level 2 to 4, are the levels Natural Earth answers,
+// and a city's extent is the City level's; see isCountry and isCity. A file
+// built at every level ranked the state wherever nothing finer held the
+// point: a run over the Harbour Bridge was in the locality "New South Wales"
+// between two suburbs, a walk in Queenstown in the locality Otago, a run in
+// Horsens in Region Midtjylland. A point inside only a state is NoData below
+// it, as one inside only the country is, and the tiles answer there.
+//
+// A state that is a city -- Berlin, Wien, Seoul -- is left out with the
+// rest, and its districts are the locality: Friedrichshain-Kreuzberg,
+// Gangnam-gu. The city's name is the City level's where OpenStreetMap maps
+// the city's extent, and locate.Options.Prominent answers "which city" from
+// the tiles everywhere else. Telling Berlin, Bezirk, Ortsteil from New South Wales,
+// council, suburb takes knowing which states are cities, which nothing in
+// the file says: no councils inside the state was tried, and is wrong both
+// ways -- Seoul's gu are admin_level 6, and a file built without 5 to 8
+// leaves every state without them.
 func (s *Source) derivedStack(lat, lon float64) []credited {
 	var stack []credited
 	for _, set := range s.derived() {
 		for _, a := range set.Containing(lat, lon) {
-			if isCountry(a) || isCity(a) {
+			if !a.Local() {
 				continue
 			}
 			if !slices.ContainsFunc(stack, func(c credited) bool { return sameArea(c.area, a) }) {
@@ -885,9 +908,9 @@ func sameArea(a, b Area) bool {
 // had already given at its own level. Anything wider than three deep is a
 // region or a country and is answered from elsewhere.
 //
-// The country itself never reaches this: derivedStack leaves it out, because
-// a stack exactly three deep -- country, region, kommune -- is most of
-// Denmark, and three innermost would have kept it.
+// The country and the states never reach this: derivedStack leaves them out,
+// because a stack exactly three deep -- country, region, kommune -- is most
+// of Denmark, and three innermost would have kept both.
 //
 // Of those three, the outermost is the locality and the innermost the
 // neighbourhood. One area is a locality and nothing else: the place has one
@@ -912,4 +935,28 @@ func rankIndex(n int, l locate.Level) (int, bool) {
 		}
 	}
 	return 0, false
+}
+
+// HasDerived reports whether the store holds any area from a derived file,
+// at any level. Covers answers whether a level is answered from them, which
+// a file of states alone does not do for the levels below a region; this
+// answers whether there is anything to look a name up in.
+func (s *Source) HasDerived() bool {
+	for _, set := range s.derived() {
+		if set.Len() > 0 {
+			return true
+		}
+	}
+	return false
+}
+
+// hasLocal reports whether a set holds any area derivedStack ranks on its
+// own: one Area.Local reports.
+func (s *Set) hasLocal() bool {
+	for i := range s.areas {
+		if s.areas[i].Local() {
+			return true
+		}
+	}
+	return false
 }

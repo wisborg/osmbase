@@ -5,9 +5,11 @@ import (
 	"errors"
 	"fmt"
 	"io"
+	"math"
 	"net/url"
 	"os"
 	"path/filepath"
+	"slices"
 	"strconv"
 	"strings"
 	"time"
@@ -149,7 +151,7 @@ func osmBoundaries(o osmOptions) error {
 		return err
 	}
 
-	reportOSM(o, filepath.Join(o.dir, name), written, set.Len(), rep)
+	reportOSM(o, filepath.Join(o.dir, name), written, set, rep)
 	return nil
 }
 
@@ -274,7 +276,8 @@ func explainEmpty(w io.Writer, region string, levels []int) {
 }
 
 // reportOSM says what was built, and what the user now holds.
-func reportOSM(o osmOptions, out string, written int64, areas int, rep osm.Report) {
+func reportOSM(o osmOptions, out string, written int64, set *boundary.Set, rep osm.Report) {
+	areas := set.Len()
 	fmt.Fprintf(o.stderr, "osmbase: %-46s %s\n", filepath.Base(out), humanBytes(written))
 	fmt.Fprintf(o.stderr, "osmbase: %d areas: %d outlines, %d holes\n", areas, rep.Outlines, rep.Holes)
 
@@ -311,8 +314,40 @@ func reportOSM(o osmOptions, out string, written int64, areas int, rep osm.Repor
 		fmt.Fprintf(o.stdout, "holds nothing to test a point against. A wider extract is what fixes that.\n")
 		return
 	}
-	fmt.Fprintf(o.stdout, "\nNow: osmbase locate --lat LAT --lon LON\n")
+	sizes := levelSizes(set.Areas())
+	writeLevelSizes(o.stderr, o.stdout, sizes)
+	if next := nextLookup(set.Areas(), len(sizes) > 0); next != "" {
+		fmt.Fprintf(o.stdout, "\nNow: %s\n", next)
+	}
 	fmt.Fprintf(o.stdout, "Passing that file to anybody else passes the ODbL with it.\n")
+}
+
+// nextLookup is the locate command that shows what a file changes, or
+// nothing when it changes no answer.
+//
+// What a file answers is more than its areas below the states: a city's or
+// a town's extent is kept at any --levels and answers the City level, and a
+// national border answers the country -- but only under --country-from osm,
+// which a file built with --levels 2 is for. A file of states alone answers
+// nothing; Natural Earth already has them.
+func nextLookup(areas []boundary.Area, local bool) string {
+	const lookup = "osmbase locate --lat LAT --lon LON"
+	if local {
+		return lookup
+	}
+	country := false
+	for i := range areas {
+		switch areas[i].Kind {
+		case "city", "town":
+			return lookup
+		case "2":
+			country = true
+		}
+	}
+	if country {
+		return "osmbase locate --country-from osm --lat LAT --lon LON"
+	}
+	return ""
 }
 
 // removeExtract deletes the working copy, saying so if it cannot.
@@ -470,4 +505,149 @@ func (r ctxReader) Read(p []byte) (int, error) {
 		return 0, err
 	}
 	return r.ReadCloser.Read(p)
+}
+
+// levelSize is how many areas a file holds of one kind -- an admin_level --
+// and how large the middle one of them is.
+type levelSize struct {
+	kind     string
+	count    int
+	medianKm float64
+}
+
+// suburbScaleKm is the median size, in square kilometres, below which a
+// level's areas are the size of suburbs.
+//
+// Measured on real files: Australia's suburbs and localities, admin_level 9,
+// have a median of 38 km² with the outback in it, and Sydney's alone 2 km².
+// Denmark's municipalities are 362 km² and New Zealand's districts 2,839 km²
+// -- areas that hold a town and the farmland round it, and that locate then
+// names in place of the town.
+const suburbScaleKm = 100
+
+// levelSizes is the areas locate ranks below a region, by kind: the ones
+// Area.Local reports, which is admin_level 5 and finer and any kind that is
+// not a number but a city's extent. The numbered levels come first, coarsest
+// first, and any other kinds after them by name. No state is among them, a
+// city's -- Berlin's -- no more than any other.
+func levelSizes(areas []boundary.Area) []levelSize {
+	sizes := map[string][]float64{}
+	for i := range areas {
+		if areas[i].Local() {
+			sizes[areas[i].Kind] = append(sizes[areas[i].Kind], areas[i].SquareKm())
+		}
+	}
+	var out []levelSize
+	for kind, km := range sizes {
+		slices.Sort(km)
+		out = append(out, levelSize{kind: kind, count: len(km), medianKm: median(km)})
+	}
+	slices.SortFunc(out, func(a, b levelSize) int {
+		na, errA := strconv.Atoi(a.kind)
+		nb, errB := strconv.Atoi(b.kind)
+		switch {
+		case errA == nil && errB == nil:
+			return na - nb
+		case errA == nil:
+			return -1
+		case errB == nil:
+			return 1
+		}
+		return strings.Compare(a.kind, b.kind)
+	})
+	return out
+}
+
+// median is the middle of sorted sizes, and of an even number the mean of
+// the two middle ones, rather than either one: of two areas of 20 and 400
+// km², the upper alone would call the level a municipality's size on the
+// strength of one area of the two.
+func median(sorted []float64) float64 {
+	n := len(sorted)
+	if n%2 == 1 {
+		return sorted[n/2]
+	}
+	return (sorted[n/2-1] + sorted[n/2]) / 2
+}
+
+// label is how the report names a kind: an admin_level by its number, and a
+// kind that is not one -- boundary=place's "quarter" -- as itself.
+func (s levelSize) label() string {
+	if _, err := strconv.Atoi(s.kind); err == nil {
+		return "admin_level " + s.kind
+	}
+	return "\"" + s.kind + "\""
+}
+
+// coarse reports whether the most numerous of a file's levels is coarser
+// than a suburb, and which level that is.
+//
+// The most numerous, not the finest and not the coarsest. The coarsest is
+// the locality wherever a point sits in two or three areas, and in
+// Australia that is the council, with the suburb beneath it: a good file,
+// and the coarsest test would warn about it. The finest can be a handful of
+// odd areas -- New Zealand's admin_level 10 is fourteen of them, 93 km² -- and
+// says nothing about what most points get. The most numerous level is what
+// most points' finest answer comes from: Australia's suburbs, Denmark's
+// kommuner, New Zealand's districts. Of two as numerous, the smaller by
+// median: as many suburbs as councils is a file of suburbs, and the warning
+// is for a file that is mostly coarse. By size and not by the list's order,
+// which puts a kind that is not a number after every admin_level whatever
+// its size.
+func coarse(sizes []levelSize) (levelSize, bool) {
+	if len(sizes) == 0 {
+		return levelSize{}, false
+	}
+	most := sizes[0]
+	for _, s := range sizes[1:] {
+		if s.count > most.count || s.count == most.count && s.medianKm < most.medianKm {
+			most = s
+		}
+	}
+	return most, most.medianKm >= suburbScaleKm
+}
+
+// writeLevelSizes says what the file holds below the states, on stderr with
+// the rest of what was built, and on stdout, with the rest of the advice,
+// what that means for locate: that the file holds nothing locate ranks, or
+// that the most of it is coarser than a suburb.
+//
+// The warning is for a choice the person building the file is the one to
+// make. Where an area is the finest holding a point, locate's finest answer
+// is that area rather than the nearest place label, and an area of hundreds
+// of square kilometres -- a municipality, a district -- is a worse answer
+// than the suburb or town label it displaces: a walk on Queenstown's
+// waterfront was in Queenstown-Lakes District rather than in Queenstown.
+// Whether a country maps its suburbs as boundaries is not something the
+// command can know in advance, and the extract's own sizes say so after.
+func writeLevelSizes(stderr, stdout io.Writer, sizes []levelSize) {
+	if len(sizes) == 0 {
+		fmt.Fprintf(stdout, "\nThe file holds no area below a state, so locate answers locality, macrohood and\n")
+		fmt.Fprintf(stdout, "neighbourhood from the map tiles and not from it.\n")
+		return
+	}
+	fmt.Fprintf(stderr, "osmbase: below the states, by kind:\n")
+	for _, s := range sizes {
+		fmt.Fprintf(stderr, "osmbase:   %-16s %6d areas, median %s\n", s.label(), s.count, humanKm2(s.medianKm))
+	}
+	most, warn := coarse(sizes)
+	if !warn {
+		return
+	}
+	fmt.Fprintf(stdout, "\nMost of the areas below the states, at %s, are a median of %s:\n", most.label(), humanKm2(most.medianKm))
+	fmt.Fprintf(stdout, "a municipality or a district rather than a suburb. Where one is the finest area\n")
+	fmt.Fprintf(stdout, "holding a point, locate names it in place of the nearest suburb or town label,\n")
+	fmt.Fprintf(stdout, "and the town is usually the better name: this region may be better off without\n")
+	fmt.Fprintf(stdout, "the file.\n")
+}
+
+// humanKm2 writes a size in square kilometres to a precision a person reads.
+//
+// Rounded to a tenth before the precision is chosen, so 9.97 is "10 km²"
+// like 10.2, and not "10.0 km²".
+func humanKm2(km float64) string {
+	if tenths := math.Round(km*10) / 10; tenths < 10 {
+		return strconv.FormatFloat(tenths, 'f', 1, 64) + " km²"
+	}
+	return strconv.FormatFloat(math.Round(km), 'f', 0, 64) + " km²"
 }

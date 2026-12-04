@@ -310,3 +310,33 @@ func TestCoordinatesAreRoundedNotTruncated(t *testing.T) {
 		}
 	}
 }
+
+// An area's size is its outline less its holes, on the ground: a degree
+// square on the equator is about 12,364 km², and at 60° half that.
+func TestAnAreaKnowsItsSizeOnTheGround(t *testing.T) {
+	for _, tc := range []struct {
+		name string
+		area Area
+		want float64
+	}{
+		{"a degree square on the equator", NewArea("A", "9", []Polygon{{Outer: square(0, 0, 1)}}), 12364},
+		{"at 60 degrees north", NewArea("A", "9", []Polygon{{Outer: square(59.5, 0, 1)}}), 12364 / 2},
+		{"with a quarter of it a hole", NewArea("A", "9", []Polygon{{Outer: square(0, 0, 1), Holes: []Ring{square(0, 0, 0.5)}}}), 12364 * 0.75},
+		{"in two parts", NewArea("A", "9", []Polygon{{Outer: square(0, 0, 1)}, {Outer: square(0, 2, 1)}}), 12364 * 2},
+	} {
+		got := tc.area.SquareKm()
+		if math.Abs(got-tc.want) > tc.want*0.005 {
+			t.Errorf("%s: %.0f km², want about %.0f", tc.name, got, tc.want)
+		}
+	}
+}
+
+// A ring across the antimeridian is the ground it covers, not the long way
+// round: a degree square from 179.5°E to 179.5°W on the equator.
+func TestAnAreaAcrossTheAntimeridianIsItsOwnSize(t *testing.T) {
+	ring := Ring{{Lat: 0, Lon: 179.5}, {Lat: 0, Lon: -179.5}, {Lat: 1, Lon: -179.5}, {Lat: 1, Lon: 179.5}}
+	a := NewArea("Fiji", "4", []Polygon{{Outer: ring}})
+	if got := a.SquareKm(); math.Abs(got-12364) > 12364*0.005 {
+		t.Errorf("%.0f km², want about 12,364", got)
+	}
+}

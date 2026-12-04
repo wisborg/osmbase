@@ -266,6 +266,60 @@ func (a *Area) boxArea() float64 {
 	return u.area()
 }
 
+// SquareKm is how large the area is on the ground, in square kilometres:
+// its outlines less their holes.
+//
+// Each ring is measured flat, at the cosine of its own middle latitude, which
+// over a suburb, a district or a state is within a fraction of a percent of
+// the sphere and is all a report of the file's sizes needs. A ring across
+// the antimeridian is measured as the ground it covers: each vertex is taken
+// within 180° of longitude of the one before, so 179.5 to -179.5 is one
+// degree and not 359.
+//
+// Not for a ring round a pole -- Antarctica, an outline taking in the whole
+// Arctic -- whose longitudes go once round the circle and do not come back
+// to where they started: the shoelace sum of one is not its area. Nothing
+// below a state is that shape, which is what this measures.
+func (a *Area) SquareKm() float64 {
+	total := 0.0
+	for _, p := range a.polygons {
+		for i, r := range p.rings {
+			if i == 0 {
+				total += ringKm2(r)
+			} else {
+				total -= ringKm2(r)
+			}
+		}
+	}
+	return math.Max(total, 0)
+}
+
+// ringKm2 is a ring's area in square kilometres, by the shoelace formula on
+// an equirectangular projection about the ring's middle latitude.
+func ringKm2(r Ring) float64 {
+	if len(r) < 3 {
+		return 0
+	}
+	const kmPerDegree = 6371.0088 * math.Pi / 180
+	south, north := r[0].Lat, r[0].Lat
+	for _, c := range r {
+		south, north = math.Min(south, c.Lat), math.Max(north, c.Lat)
+	}
+	xScale := kmPerDegree * math.Cos((south+north)/2*math.Pi/180)
+	lons := make([]float64, len(r))
+	lons[0] = r[0].Lon
+	for i := 1; i < len(r); i++ {
+		d := math.Mod(r[i].Lon-r[i-1].Lon+540, 360) - 180
+		lons[i] = lons[i-1] + d
+	}
+	sum := 0.0
+	for i, c := range r {
+		j := (i + 1) % len(r)
+		sum += lons[i]*xScale*r[j].Lat*kmPerDegree - lons[j]*xScale*c.Lat*kmPerDegree
+	}
+	return math.Abs(sum) / 2
+}
+
 // extent is the rectangle around every part of an area that has one, and
 // false for an area none of whose parts do.
 func (a *Area) extent() (box, bool) {
