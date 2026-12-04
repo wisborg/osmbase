@@ -197,14 +197,47 @@ func (p *Picture) Locate(c render.Coord) (x, y float64, visible bool) {
 	return x, y, ok && seen
 }
 
+// ProjectAt is Project for a place height metres above sea level -- as
+// measured, and exaggerated with the ground as Camera.TargetHeight is --
+// rather than on the ground at c: an aircraft over it, which a picture of
+// the ground under it would draw running along every hill. ok is false when
+// it is not in the picture: behind the camera or outside the image. Unlike
+// Project it needs no ground under it, so a place above the edge of the map
+// is still placed.
+func (p *Picture) ProjectAt(c render.Coord, height float64) (x, y float64, ok bool) {
+	x, y, _, ok = p.placeAt(c, height)
+	return x, y, ok
+}
+
+// LocateAt is Locate for a place height metres above sea level, as
+// ProjectAt places it: where it appears, and whether it is seen -- in front
+// of the camera, inside the image, and not behind nearer ground, which an
+// aircraft low beyond a ridge is.
+func (p *Picture) LocateAt(c render.Coord, height float64) (x, y float64, visible bool) {
+	x, y, seen, ok := p.placeAt(c, height)
+	return x, y, ok && seen
+}
+
 // place is Project and Locate together: where c falls in the image, whether
 // it is in the picture at all, and whether nearer ground hides it there.
 func (p *Picture) place(c render.Coord) (x, y float64, seen, ok bool) {
 	sx, sy, z, ok := p.onFrame(c)
-	if !ok {
+	return p.placed(sx, sy, z, ok)
+}
+
+// placeAt is place for a place height metres above sea level.
+func (p *Picture) placeAt(c render.Coord, height float64) (x, y float64, seen, ok bool) {
+	sx, sy, z, ok := p.onFrameAt(c, height*p.mesh.ex)
+	return p.placed(sx, sy, z, ok)
+}
+
+// placed is a point of the supersampled frame, depth along the line of
+// sight, in the image's own pixels, and whether nearer ground hides it.
+func (p *Picture) placed(sx, sy, depth float64, in bool) (x, y float64, seen, ok bool) {
+	if !in {
 		return 0, 0, false, false
 	}
-	return sx / supersample, sy / supersample, p.seenAt(int(sx), int(sy), z), true
+	return sx / supersample, sy / supersample, p.seenAt(int(sx), int(sy), depth), true
 }
 
 // onFrame is where the ground at c falls in the supersampled frame, and how
@@ -220,6 +253,15 @@ func (p *Picture) onFrame(c render.Coord) (sx, sy, depth float64, ok bool) {
 	if !have {
 		return 0, 0, 0, false
 	}
+	return p.onFrameAt(c, z)
+}
+
+// onFrameAt is where the place at c and z, the scene's height -- above sea
+// level, exaggerated -- falls in the supersampled frame, and how far along
+// the line of sight it is; not ok when it is behind the camera or outside
+// the frame.
+func (p *Picture) onFrameAt(c render.Coord, z float64) (sx, sy, depth float64, ok bool) {
+	m := p.mesh
 	wx, wy := mercator.Project(c.Lon, c.Lat)
 	cp := p.cam.toCamera((wx-m.tx)*m.scale, -(wy-m.ty)*m.scale, z)
 	if cp[2] < nearMetres {
@@ -310,11 +352,7 @@ func renderScene(ctx context.Context, s Scene, c Camera, o Options, plan *planni
 	f := newFrame(w, h, sky, horizon)
 	targetZ := m.targetZ
 	if c.HasTargetHeight {
-		ex := s.Exaggeration
-		if ex == 0 {
-			ex = 1
-		}
-		targetZ = c.TargetHeight * ex
+		targetZ = c.TargetHeight * m.ex
 	}
 	cam := newView(c, targetZ, fov, w, h)
 	f.paintSky(cam, c.Pitch*math.Pi/180)
@@ -467,6 +505,7 @@ type mesh struct {
 	cols, rows int
 	v          []vertex
 	targetZ    float64 // the height of the ground looked at, exaggerated
+	ex         float64 // how many times the heights are exaggerated
 	// grid is the view the vertices are the pixel centres of, and tx, ty
 	// and scale how a place becomes metres around the target.
 	grid   render.View
@@ -519,7 +558,7 @@ func buildMesh(s Scene, target render.Coord) (*mesh, error) {
 	tx, ty := mercator.Project(target.Lon, target.Lat)
 	scale := circumference * math.Cos(target.Lat*math.Pi/180)
 
-	m := &mesh{cols: cols, rows: rows, v: make([]vertex, cols*rows), grid: grid, tx: tx, ty: ty, scale: scale}
+	m := &mesh{cols: cols, rows: rows, v: make([]vertex, cols*rows), grid: grid, tx: tx, ty: ty, scale: scale, ex: ex}
 	// The views worked out once rather than for every vertex, each place
 	// projected once for both its position and its map pixel, and the rows
 	// laid across the processors: a frame's mesh was laid one vertex after

@@ -317,6 +317,70 @@ func TestLocateFindsPlacesAndKnowsWhatIsHidden(t *testing.T) {
 	}
 }
 
+// ProjectAt places a place above the ground where the lens puts it: over
+// the point looked at, h metres up and seen from d metres away at pitch p,
+// it is h·cos p up the line of sight's square and d - h·sin p along it, so
+// that far above the centre of the image -- twice as far up when the
+// ground's heights are drawn twice their height, as the place's are. On the
+// ground it is where Project puts the ground.
+func TestProjectAtLiftsAPlaceOffTheGround(t *testing.T) {
+	const d, pitch, h, w, ht = 4000.0, 30.0, 500.0, 300, 200
+	for _, ex := range []float64{1, 2} {
+		s := scene(0.05, flat, quadrants)
+		s.Exaggeration = ex
+		pic, err := Render(s, Camera{Target: centre, Distance: d, Pitch: pitch}, Options{Width: w, Height: ht})
+		if err != nil {
+			t.Fatal(err)
+		}
+		p, lift := pitch*math.Pi/180, h*ex
+		focal := ht / 2 / math.Tan(DefaultFOV*math.Pi/360)
+		wantY := ht/2 - focal*lift*math.Cos(p)/(d-lift*math.Sin(p))
+		x, y, ok := pic.ProjectAt(centre, h)
+		if !ok || math.Abs(x-w/2) > 0.5 || math.Abs(y-wantY) > 0.5 {
+			t.Errorf("exaggerated %g: %g m over the point looked at is at (%.1f, %.1f), in the picture %v; want (%d, %.1f)", ex, h, x, y, ok, w/2, wantY)
+		}
+		gx, gy, gok := pic.Project(centre)
+		ax, ay, aok := pic.ProjectAt(centre, 0)
+		if gok != aok || math.Abs(gx-ax) > 1e-9 || math.Abs(gy-ay) > 1e-9 {
+			t.Errorf("exaggerated %g: at the ground's height ProjectAt gives (%.2f, %.2f, %v), Project (%.2f, %.2f, %v)", ex, ax, ay, aok, gx, gy, gok)
+		}
+	}
+}
+
+// A place high over ground a cone hides is seen over the cone, while the
+// ground under it is not; one low beyond the cone is hidden as the ground
+// is. Above the edge of the map, where there is no ground, a place is still
+// placed: it needs none.
+func TestLocateAtSeesOverTheHill(t *testing.T) {
+	behind := render.Coord{Lat: centre.Lat + 1800.0/110_574, Lon: centre.Lon}
+	cone := func(e, n float64) float64 { return math.Max(0, 600*(1-math.Hypot(e, n)/1500)) }
+	pic, err := Render(scene(0.05, cone, quadrants), Camera{Target: centre, Distance: 4000, Pitch: 2}, Options{Width: 300, Height: 200})
+	if err != nil {
+		t.Fatal(err)
+	}
+	if _, _, seen := pic.Locate(behind); seen {
+		t.Fatal("the ground behind the cone is seen; the test's cone hides nothing")
+	}
+	if _, _, seen := pic.LocateAt(behind, 2000); !seen {
+		t.Error("2 km over the ground behind the cone is not seen")
+	}
+	if _, _, seen := pic.LocateAt(behind, 10); seen {
+		t.Error("10 m over the ground behind the cone is seen through it")
+	}
+
+	top, err := Render(scene(0.02, flat, quadrants), Camera{Target: centre, Distance: 20000, Pitch: 90}, Options{Width: 200, Height: 200})
+	if err != nil {
+		t.Fatal(err)
+	}
+	past := render.Coord{Lat: centre.Lat, Lon: centre.Lon + 0.03}
+	if _, _, ok := top.Project(past); ok {
+		t.Fatal("ground past the map's edge is placed; the test's place is on the map")
+	}
+	if _, _, ok := top.ProjectAt(past, 100); !ok {
+		t.Error("a place over ground past the map's edge, in sight, is not placed")
+	}
+}
+
 // The footprint is what the lens sees: straight down, a rectangle round the
 // point looked at as wide as the lens is; looking north and low, ground
 // reaching far ahead and little behind; and a wider lens, more to the sides.
