@@ -63,9 +63,14 @@ func (s *Source) absentSet() (map[TileRef]bool, error) {
 	return s.absent, nil
 }
 
-// recordAbsent adds overview tiles the archive does not hold to the record,
-// writing it only when it has grown.
-func (s *Source) recordAbsent(refs []TileRef) error {
+// RecordAbsent records overview tiles the archive this source is filled
+// from does not hold, for Absent to answer from then on: a plan that finds
+// them missing from the archive's index says so here, since a fetch with
+// nothing else to bring would never ask the archive for them. Tiles at or
+// below the cell zoom are left out -- their cells answer for them -- and
+// the record is written only when it grows.
+func (s *Source) RecordAbsent(refs []TileRef) error {
+	refs = slices.DeleteFunc(slices.Clone(refs), func(r TileRef) bool { return r.Z >= s.store.cellZoom })
 	if len(refs) == 0 {
 		return nil
 	}

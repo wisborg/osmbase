@@ -317,3 +317,37 @@ func TestMeasureAfterAFillOverOcean(t *testing.T) {
 		t.Errorf("filling again plans %d tiles", tiles)
 	}
 }
+
+// The same, where the land was fetched before and the ocean is all a view
+// lacks: the fetch has nothing to download, and the plan alone says what
+// the archive does not hold.
+func TestMeasureAfterAFillOfOnlyOcean(t *testing.T) {
+	dir := layoutDir(t)
+	root := filepath.Join(t.TempDir(), "maps-terrain")
+	l, err := ReadDir(dir)
+	if err != nil {
+		t.Fatal(err)
+	}
+	land := slice.TileRef{Z: 5, X: cell.X >> 7, Y: cell.Y >> 7}
+	lb, sb := tileBounds(land), tileBounds(slice.TileRef{Z: 5, X: land.X + 1, Y: land.Y})
+	d := (lb.East - lb.West) / 10
+	const mapZoom = 6
+	onLand := slice.Bounds{West: lb.West + d, South: lb.South + d, East: lb.East - d, North: lb.North - d}
+	if _, err := Fill(context.Background(), l, root, onLand, mapZoom, opener, nil, nil); err != nil {
+		t.Fatal(err)
+	}
+	b := slice.Bounds{West: lb.West + d, South: lb.South + d, East: sb.East - d, North: lb.North - d}
+	if s, short := Measure(root, b, mapZoom); !short || s.Held != 1 || s.Wanted != 2 {
+		t.Fatalf("precondition: the land held and the ocean not, %+v, %v", s, short)
+	}
+	var tiles int
+	if _, err := Fill(context.Background(), l, root, b, mapZoom, opener, func(p *Plan) { tiles = p.Totals().Tiles }, nil); err != nil {
+		t.Fatal(err)
+	}
+	if tiles != 0 {
+		t.Errorf("the fill planned %d tiles; the ocean has none to fetch", tiles)
+	}
+	if s, short := Measure(root, b, mapZoom); short {
+		t.Errorf("after a fill of only ocean, still lacking: %+v", s)
+	}
+}

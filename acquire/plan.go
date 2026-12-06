@@ -450,6 +450,10 @@ func cellsOf(b slice.Bounds, cellZoom uint8) ([]slice.Cell, error) {
 
 // planGroup locates every tile of one group and coalesces what is missing.
 func planGroup(ctx context.Context, a Archive, dst *slice.Source, g Group, lim Limits) (Group, error) {
+	// The overview tiles the archive's index has no entry for, recorded in
+	// the store: a fetch of nothing else never asks for them, and they would
+	// be counted missing on every measure after it.
+	var lacking []slice.TileRef
 	for _, ref := range g.Refs {
 		if err := ctx.Err(); err != nil {
 			return Group{}, fmt.Errorf("acquire: planning %s of %s: %w", g.Label(), a.Name, err)
@@ -475,10 +479,18 @@ func planGroup(ctx context.Context, a Archive, dst *slice.Source, g Group, lim L
 		}
 		if !ok {
 			g.Absent++
+			if g.Overview {
+				lacking = append(lacking, ref)
+			}
 			continue
 		}
 		g.Tiles = append(g.Tiles, PlannedTile{Ref: ref, At: loc})
 		g.Bytes += loc.Length
+	}
+	if dst != nil {
+		if err := dst.RecordAbsent(lacking); err != nil {
+			return Group{}, err
+		}
 	}
 	// Ascending by offset, which is the order the ranges are built in and the
 	// order a fetch reads them. Refs arrive in the store's enumeration order,

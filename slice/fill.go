@@ -184,7 +184,7 @@ func (s *Source) FillOverview(ctx context.Context, a Archive, refs []TileRef) (_
 	// Recorded however the fill ends, so an interrupted one keeps what it
 	// learnt.
 	defer func() {
-		if err := s.recordAbsent(absent); err != nil && rerr == nil {
+		if err := s.RecordAbsent(absent); err != nil && rerr == nil {
 			rerr = err
 		}
 	}()
