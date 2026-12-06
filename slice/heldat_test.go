@@ -170,3 +170,59 @@ func TestExhaustRecordsACellAsHeldDeeper(t *testing.T) {
 		t.Error("Exhaust made a complete cell where nothing was fetched")
 	}
 }
+
+// An overview tile the archive was asked for and does not hold -- open
+// ocean, to an elevation archive -- counts as held from then on, in a store
+// opened afresh as much as in the one that filled it; it is still not a tile
+// to draw. Without that, every measure of a world map found the ocean short,
+// and every render offered a fetch that came back with nothing.
+func TestHeldAtCountsAnOverviewTileTheArchiveLackedAsHeld(t *testing.T) {
+	st := newStore(t, slice.Config{})
+	anc := slice.TileRef{Z: 10, X: testCell.X >> 2, Y: testCell.Y >> 2}
+	kids := []slice.TileRef{
+		{Z: 11, X: anc.X * 2, Y: anc.Y * 2}, {Z: 11, X: anc.X*2 + 1, Y: anc.Y * 2},
+		{Z: 11, X: anc.X * 2, Y: anc.Y*2 + 1}, {Z: 11, X: anc.X*2 + 1, Y: anc.Y*2 + 1},
+	}
+	r := archive(t, map[slice.TileRef][]byte{kids[0]: []byte("land")})
+	src := addSource(t, st, r, "archive.pmtiles")
+	b := tileBoundsInside(t, 10, anc.X, anc.Y)
+	if held, wanted, _ := src.HeldAt(b, 11); held != 0 || wanted != 4 {
+		t.Fatalf("before the fill: %d of %d held, want 0 of 4", held, wanted)
+	}
+	f, err := src.FillOverview(context.Background(), r, kids)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if f.Written != 1 || f.Absent != 3 {
+		t.Errorf("wrote %d and found %d absent; want 1 and 3", f.Written, f.Absent)
+	}
+	if held, wanted, _ := src.HeldAt(b, 11); held != 4 || wanted != 4 {
+		t.Errorf("after the fill: %d of %d held, want 4 of 4", held, wanted)
+	}
+	if !src.Absent(kids[1]) || src.Absent(kids[0]) || src.Has(kids[1]) {
+		t.Errorf("absent %v and %v, on disk %v; want the ocean absent and not on disk, the land not absent",
+			src.Absent(kids[1]), src.Absent(kids[0]), src.Has(kids[1]))
+	}
+	if _, ok, _ := src.Tile(kids[1].Z, kids[1].X, kids[1].Y); ok {
+		t.Error("an absent tile is served")
+	}
+
+	again, err := slice.Open(st.Root())
+	if err != nil {
+		t.Fatal(err)
+	}
+	src2, err := again.Source(src.ID())
+	if err != nil {
+		t.Fatal(err)
+	}
+	if held, wanted, _ := src2.HeldAt(b, 11); held != 4 || wanted != 4 {
+		t.Errorf("opened afresh: %d of %d held, want 4 of 4", held, wanted)
+	}
+	cov, err := src2.Coverage(tileBoundsInside(t, st.CellZoom(), testCell.X, testCell.Y))
+	if err != nil {
+		t.Fatal(err)
+	}
+	if cov.OverviewHeld != cov.OverviewWanted {
+		t.Errorf("coverage: %d of %d overview tiles held", cov.OverviewHeld, cov.OverviewWanted)
+	}
+}

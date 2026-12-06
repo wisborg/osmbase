@@ -279,3 +279,41 @@ func TestMeasureAndFillAreas(t *testing.T) {
 		t.Errorf("the cell is not complete to the deeper area's depth: %+v", s)
 	}
 }
+
+// A world map's view takes in ocean, where the global archive has no tiles.
+// Filled once, the view measures as lacking nothing -- not the ocean's tiles
+// every time, with a fetch offered on every run that brings nothing back --
+// and filling it again plans nothing.
+func TestMeasureAfterAFillOverOcean(t *testing.T) {
+	dir := layoutDir(t)
+	root := filepath.Join(t.TempDir(), "maps-terrain")
+	l, err := ReadDir(dir)
+	if err != nil {
+		t.Fatal(err)
+	}
+	// The cell's tile at zoom 5, which the archive holds, and the one east
+	// of it, which it does not.
+	land := slice.TileRef{Z: 5, X: cell.X >> 7, Y: cell.Y >> 7}
+	lb, sb := tileBounds(land), tileBounds(slice.TileRef{Z: 5, X: land.X + 1, Y: land.Y})
+	d := (lb.East - lb.West) / 10
+	b := slice.Bounds{West: lb.West + d, South: lb.South + d, East: sb.East - d, North: lb.North - d}
+	const mapZoom = 6 // elevation at zoom 5
+
+	s, short := Measure(root, b, mapZoom)
+	if !short || s.Zoom != 5 {
+		t.Fatalf("before the fill: %+v, %v", s, short)
+	}
+	if _, err := Fill(context.Background(), l, root, b, mapZoom, opener, nil, nil); err != nil {
+		t.Fatal(err)
+	}
+	if s, short := Measure(root, b, mapZoom); short || s.Held != 2 || s.Wanted != 2 {
+		t.Errorf("after the fill: %+v, lacking %v; want 2 of 2 held", s, short)
+	}
+	var tiles int
+	if _, err := Fill(context.Background(), l, root, b, mapZoom, opener, func(p *Plan) { tiles = p.Totals().Tiles }, nil); err != nil {
+		t.Fatal(err)
+	}
+	if tiles != 0 {
+		t.Errorf("filling again plans %d tiles", tiles)
+	}
+}

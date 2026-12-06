@@ -37,6 +37,11 @@ type Source struct {
 
 	mu       sync.Mutex
 	manifest Manifest
+
+	// absent is the overview tiles the archive was asked for and does not
+	// hold, read from absent.json when first wanted; see Absent.
+	amu    sync.Mutex
+	absent map[TileRef]bool
 }
 
 // ID is the source's directory name under the store root.
@@ -185,7 +190,7 @@ func (s *Source) HeldAt(b Bounds, zoom uint8) (held, wanted int, err error) {
 		ref := TileRef{Z: zoom, X: t.X, Y: t.Y}
 		c, inCell := cellOf(ref, s.store.cellZoom)
 		if !inCell {
-			if s.Has(ref) {
+			if s.Has(ref) || s.Absent(ref) {
 				held++
 			}
 			continue
@@ -372,7 +377,7 @@ func (s *Source) Coverage(b Bounds) (Coverage, error) {
 				}
 				seen[r] = true
 				cov.OverviewWanted++
-				if s.Has(r) {
+				if s.Has(r) || s.Absent(r) {
 					cov.OverviewHeld++
 				}
 			}

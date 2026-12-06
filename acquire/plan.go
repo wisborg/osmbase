@@ -463,6 +463,12 @@ func planGroup(ctx context.Context, a Archive, dst *slice.Source, g Group, lim L
 			g.Held++
 			continue
 		}
+		// One the archive was asked for before and does not hold: no
+		// lookup either.
+		if dst != nil && dst.Absent(ref) {
+			g.Absent++
+			continue
+		}
 		loc, ok, err := a.Index.Locate(ref.Z, ref.X, ref.Y)
 		if err != nil {
 			return Group{}, fmt.Errorf("acquire: locating tile %s in %s: %w", ref, a.Name, err)

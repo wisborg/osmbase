@@ -170,14 +170,24 @@ func (s *Source) Fill(ctx context.Context, a Archive, c Cell, z ZoomRange) (Fill
 //
 // There is no cell.json for them and so no notion of a complete overview. The
 // set a caller wants is the set it asks for: AncestorTiles for the shallow
-// chain above a cell, WorldTiles for a global one.
-func (s *Source) FillOverview(ctx context.Context, a Archive, refs []TileRef) (Fill, error) {
+// chain above a cell, WorldTiles for a global one. A tile asked for that the
+// archive does not hold is recorded as absent, and counts as held from then
+// on; see Absent.
+func (s *Source) FillOverview(ctx context.Context, a Archive, refs []TileRef) (_ Fill, rerr error) {
 	if a == nil {
 		return Fill{}, fmt.Errorf("slice: filling the overview of source %s: no archive to read from", s.id)
 	}
 	cellZoom := s.store.cellZoom
 	held := emptyZoom
 	var f Fill
+	var absent []TileRef
+	// Recorded however the fill ends, so an interrupted one keeps what it
+	// learnt.
+	defer func() {
+		if err := s.recordAbsent(absent); err != nil && rerr == nil {
+			rerr = err
+		}
+	}()
 	for _, ref := range refs {
 		if ref.Z >= cellZoom {
 			return f, fmt.Errorf("slice: tile %s is at or below this store's cell zoom %d, so it belongs to a cell rather than to the shared overview; Fill writes it", ref, cellZoom)
@@ -192,6 +202,7 @@ func (s *Source) FillOverview(ctx context.Context, a Archive, refs []TileRef) (F
 		switch {
 		case !got:
 			f.Absent++
+			absent = append(absent, ref)
 		case n < 0:
 			f.Skipped++
 		default:
